@@ -71,6 +71,39 @@ public final class TkvBridge {
         }
     }
 
+    /** 剪贴板/通知等最好在主线程调用：post 到主线程并等待结果（最多 5s） */
+    private static String onMain(final java.util.concurrent.Callable<String> task) {
+        final Object lock = new Object();
+        final String[] out = new String[1];
+        final Throwable[] err = new Throwable[1];
+        android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        h.post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    out[0] = task.call();
+                } catch (Throwable t) {
+                    err[0] = t;
+                }
+                synchronized (lock) {
+                    lock.notifyAll();
+                }
+            }
+        });
+        synchronized (lock) {
+            while (out[0] == null && err[0] == null) {
+                try {
+                    lock.wait(5000);
+                } catch (InterruptedException e) {
+                    break;
+                }
+                if (out[0] == null && err[0] == null) break; // timeout
+            }
+        }
+        if (err[0] != null) return "ERR " + err[0].getMessage();
+        return out[0] == null ? "ERR timeout" : out[0];
+    }
+
     private static String handle(Socket s) throws Exception {
         BufferedReader r = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8"));
         String line = r.readLine();
@@ -78,25 +111,40 @@ public final class TkvBridge {
         if (line.equals("ping")) return "OK pong";
 
         if (line.equals("clip get")) {
-            ClipboardManager cm = (ClipboardManager) app.getSystemService(Context.CLIPBOARD_SERVICE);
-            String t = "";
-            if (cm != null && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
-                CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(app);
-                if (cs != null) t = cs.toString();
-            }
-            return "OK " + Base64.encodeToString(t.getBytes("UTF-8"), Base64.NO_WRAP);
+            return onMain(new java.util.concurrent.Callable<String>() {
+                @Override
+                public String call() {
+                    ClipboardManager cm = (ClipboardManager) app.getSystemService(Context.CLIPBOARD_SERVICE);
+                    String t = "";
+                    if (cm != null && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+                        CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(app);
+                        if (cs != null) t = cs.toString();
+                    }
+                    return "OK " + Base64.encodeToString(t.getBytes(), Base64.NO_WRAP);
+                }
+            });
         }
 
         if (line.startsWith("clip set ")) {
-            String text = new String(Base64.decode(line.substring(9), Base64.DEFAULT), "UTF-8");
-            ClipboardManager cm = (ClipboardManager) app.getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("tkv", text));
-            return "OK";
+            final String text = new String(Base64.decode(line.substring(9), Base64.DEFAULT), "UTF-8");
+            return onMain(new java.util.concurrent.Callable<String>() {
+                @Override
+                public String call() {
+                    ClipboardManager cm = (ClipboardManager) app.getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("tkv", text));
+                    return "OK";
+                }
+            });
         }
 
         if (line.startsWith("notify ")) {
-            String text = new String(Base64.decode(line.substring(7), Base64.DEFAULT), "UTF-8");
-            return TkvService.notify(app, text);
+            final String text = new String(Base64.decode(line.substring(7), Base64.DEFAULT), "UTF-8");
+            return onMain(new java.util.concurrent.Callable<String>() {
+                @Override
+                public String call() {
+                    return TkvService.notify(app, text);
+                }
+            });
         }
 
         if (line.startsWith("bootstrap ")) {
