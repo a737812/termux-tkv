@@ -23,6 +23,17 @@
 #include <sys/uio.h>
 #include <sys/wait.h>
 
+/* 32 位 ARM (armeabi-v7a) 上 syscall 名字不同 */
+#if defined(SYS_newfstatat)
+#define TKV_NR_NEWFSTATAT SYS_newfstatat
+#elif defined(__NR_newfstatat)
+#define TKV_NR_NEWFSTATAT __NR_newfstatat
+#elif defined(__NR_fstatat64)
+#define TKV_NR_NEWFSTATAT __NR_fstatat64
+#else
+#define TKV_NR_NEWFSTATAT 0
+#endif
+
 #ifndef AT_SYMLINK_NOFOLLOW
 #define AT_SYMLINK_NOFOLLOW 0x100
 #endif
@@ -385,7 +396,7 @@ static int tkv_build_filter(struct tkv_sf *f)
 #ifdef SYS_stat
         SYS_stat, SYS_lstat,
 #endif
-        SYS_newfstatat,
+        TKV_NR_NEWFSTATAT,
 #ifdef SYS_statx
         SYS_statx,
 #endif
@@ -643,13 +654,13 @@ static int tkv_handle(tkv_sup *S, struct tkv_notif *req)
     }
 
     /* ---- stat 家族 ---- */
-    if (nr == SYS_newfstatat
+    if (nr == TKV_NR_NEWFSTATAT
 #ifdef SYS_stat
         || nr == SYS_stat || nr == SYS_lstat
 #endif
         ) {
         int dirfd, pidx, bufidx, flags = 0;
-        if (nr == SYS_newfstatat) {
+        if (nr == TKV_NR_NEWFSTATAT) {
             dirfd = (int)a[0];
             pidx = 1;
             bufidx = 2;
