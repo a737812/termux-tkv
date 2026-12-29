@@ -652,8 +652,8 @@ static int tpx_install(const char *root, const char *name, const char *srcdir)
         snprintf(dp, sizeof dp, "%s/.tpx-depends", srcdir);
         FILE *df = fopen(dp, "r");
         if (df) {
-            char names0[64][64];
-            int dn = list_read(root, names0, 64);
+            char names0[128][64];
+            int dn = list_read(root, names0, 128);
             char line[128];
             while (fgets(line, sizeof line, df)) {
                 size_t l = strlen(line);
@@ -679,9 +679,9 @@ static int tpx_install(const char *root, const char *name, const char *srcdir)
         }
     }
 
-    char names[64][64];
-    int n = list_read(root, names, 64);
-    if (n > 62) n = 62;
+    char names[128][64];
+    int n = list_read(root, names, 128);
+    if (n > 126) n = 126;
     for (int i = n; i > 0; i--) memcpy(names[i], names[i - 1], 64);
     strncpy(names[0], name, 63);
     names[0][63] = 0;
@@ -702,8 +702,8 @@ static int tpx_install(const char *root, const char *name, const char *srcdir)
 
 static int tpx_remove(const char *root, const char *name)
 {
-    char names[64][64];
-    int n = list_read(root, names, 64);
+    char names[128][64];
+    int n = list_read(root, names, 128);
     int idx = -1;
     for (int i = 0; i < n; i++) {
         if (strcmp(names[i], name) == 0) { idx = i; break; }
@@ -735,8 +735,8 @@ static int tpx_rollback(const char *root)
         printf("tpx: nothing to rollback\n");
         return 1;
     }
-    char names[64][64];
-    int n = list_read(root, names, 64);
+    char names[128][64];
+    int n = list_read(root, names, 128);
     if (strcmp(op, "install") == 0) {
         int idx = -1;
         for (int i = 0; i < n; i++) if (strcmp(names[i], name) == 0) { idx = i; break; }
@@ -834,8 +834,8 @@ static int cmd_tpx(int argc, char **argv)
     if (strcmp(sub, "rollback") == 0) return tpx_rollback(root);
     if (strcmp(sub, "bootstrap") == 0) return tkv_bootstrap_cmd(argc - 1, argv + 1);
     if (strcmp(sub, "list") == 0) {
-        char names[64][64];
-        int n = list_read(root, names, 64);
+        char names[128][64];
+        int n = list_read(root, names, 128);
         tkv_layers L;
         tkv_layers_open(&L, root);
         char bdir[TKV_PATH_MAX];
