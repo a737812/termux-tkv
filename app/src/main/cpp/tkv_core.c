@@ -35,6 +35,16 @@
 
 /* ============================ 工具 ============================ */
 
+/* bionic 的 realpath fortify 要求输出缓冲区 >= PATH_MAX；用 NULL 让 libc 自己 malloc */
+static int tkv_realpath(const char *path, char *out, size_t n)
+{
+    char *rp = realpath(path, NULL);
+    if (!rp) return -1;
+    snprintf(out, n, "%s", rp);
+    free(rp);
+    return 0;
+}
+
 static int tkv_mkdirs(const char *path)
 {
     char tmp[TKV_PATH_MAX];
@@ -89,7 +99,7 @@ int tkv_layers_open(tkv_layers *L, const char *rootfs)
 {
     memset(L, 0, sizeof *L);
     char rp[TKV_PATH_MAX];
-    if (realpath(rootfs, rp)) snprintf(L->root, sizeof L->root, "%s", rp);
+    if (tkv_realpath(rootfs, rp, sizeof rp) == 0) snprintf(L->root, sizeof L->root, "%s", rp);
     else snprintf(L->root, sizeof L->root, "%s", rootfs);
 
     snprintf(L->data, sizeof L->data, "%s/data", L->root);
@@ -108,7 +118,7 @@ int tkv_layers_open(tkv_layers *L, const char *rootfs)
             snprintf(dir, sizeof dir, "%s/layers/%s", L->root, line);
             struct stat st;
             if (stat(dir, &st) == 0 && S_ISDIR(st.st_mode)) {
-                if (realpath(dir, rp2)) snprintf(L->layers[L->nlayers], TKV_PATH_MAX, "%s", rp2);
+                if (tkv_realpath(dir, rp2, sizeof rp2) == 0) snprintf(L->layers[L->nlayers], TKV_PATH_MAX, "%s", rp2);
                 else snprintf(L->layers[L->nlayers], TKV_PATH_MAX, "%s", dir);
                 L->nlayers++;
             }
@@ -119,7 +129,7 @@ int tkv_layers_open(tkv_layers *L, const char *rootfs)
     snprintf(base, sizeof base, "%s/base", L->root);
     struct stat st;
     if (stat(base, &st) == 0 && S_ISDIR(st.st_mode) && L->nlayers < TKV_MAX_LAYERS) {
-        if (realpath(base, brp)) snprintf(L->layers[L->nlayers], TKV_PATH_MAX, "%s", brp);
+        if (tkv_realpath(base, brp, sizeof brp) == 0) snprintf(L->layers[L->nlayers], TKV_PATH_MAX, "%s", brp);
         else snprintf(L->layers[L->nlayers], TKV_PATH_MAX, "%s", base);
         L->nlayers++;
     }
@@ -293,7 +303,7 @@ int tkv_is_host_direct(tkv_layers *L, const char *path)
     if (strncmp(path, L->root, rl) == 0 && (path[rl] == '/' || path[rl] == 0)) return 1;
     struct stat st;
     char rp[TKV_PATH_MAX];
-    if (lstat(path, &st) == 0 && realpath(path, rp) != NULL) {
+    if (lstat(path, &st) == 0 && tkv_realpath(path, rp, sizeof rp) == 0) {
         if (strncmp(rp, L->root, rl) == 0 && (rp[rl] == '/' || rp[rl] == 0)) return 1;
     }
     return 0;
