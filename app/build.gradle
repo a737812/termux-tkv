@@ -20,7 +20,7 @@ android {
         }
         externalNativeBuild {
             cmake {
-                arguments '-DANDROID_STL=c'
+                arguments '-DANDROID_STL=none'
                 cFlags '-O2'
             }
         }
