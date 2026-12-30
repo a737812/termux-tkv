@@ -1,0 +1,88 @@
+name: android
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ctest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install squashfs-tools
+        run: sudo apt-get update && sudo apt-get install -y squashfs-tools zstd xz-utils
+      - name: C-side regression tests
+        run: bash tests/run_ctests.sh
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK components
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Unit tests (JVM)
+        run: gradle testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Lint
+        run: gradle lintDebug --no-daemon
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Verify all ABIs are packaged
+        run: |
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            unzip -l "$APK" | grep -q "lib/$abi/libtkv-cli.so" || { echo "missing $abi"; exit 1; }
+            unzip -l "$APK" | grep -q "lib/$abi/libtkvexec.so" || { echo "missing $abi exec"; exit 1; }
+            unzip -l "$APK" | grep -q "lib/$abi/libtkv.so" || { echo "missing $abi jni"; exit 1; }
+          done
+          echo "all 3 ABIs present"
+
+      - name: Build signed release APK
+        run: |
+          KS="$RUNNER_TEMP/tkv-release.jks"
+          keytool -genkeypair -keystore "$KS" -storepass tkvrelease -keypass tkvrelease \
+            -alias tkv -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=termux-tkv, O=io.termux"
+          KSTORES_FILE="$KS" KSTORES_PASSWORD=tkvrelease KEY_ALIAS=tkv KEY_PASSWORD=tkvrelease \
+            gradle assembleRelease --no-daemon --stacktrace
+          ls -l app/build/outputs/apk/release/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: termux-tkv-debug
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Create release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk termux-tkv-${{ github.ref_name }}.apk
+          gh release create ${{ github.ref_name }} termux-tkv-${{ github.ref_name }}.apk --title "termux ${{ github.ref_name }}" --generate-notes || true
