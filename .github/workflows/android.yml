@@ -1,0 +1,128 @@
+name: android
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ctest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install squashfs-tools
+        run: sudo apt-get update && sudo apt-get install -y squashfs-tools zstd xz-utils
+      - name: C-side regression tests
+        run: bash tests/run_ctests.sh
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK components
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Unit tests (JVM)
+        run: gradle testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Lint
+        run: gradle lintDebug --no-daemon
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Verify all ABIs are packaged
+        run: |
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            unzip -l "$APK" | grep -q "lib/$abi/libtkv-cli.so" || { echo "missing $abi"; exit 1; }
+            unzip -l "$APK" | grep -q "lib/$abi/libtkvexec.so" || { echo "missing $abi exec"; exit 1; }
+            unzip -l "$APK" | grep -q "lib/$abi/libtkv.so" || { echo "missing $abi jni"; exit 1; }
+          done
+          echo "all 3 ABIs present"
+
+      # 签名证书是长期固定的：从仓库 Secrets 还原同一把 keystore，绝不在 runner 上重新生成。
+      # Secrets: TKV_KEYSTORE_B64 (base64 PKCS12) / TKV_STORE_PASSWORD / TKV_KEY_ALIAS / TKV_KEY_PASSWORD
+      - name: Restore pinned release keystore
+        id: ks
+        env:
+          TKV_KEYSTORE_B64: ${{ secrets.TKV_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$TKV_KEYSTORE_B64" ]; then
+            echo "::warning::TKV_KEYSTORE_B64 不可用（fork PR 拿不到 secrets），跳过 release 签名构建"
+            echo "have_ks=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "$TKV_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/tkv-release.p12"
+          ls -l "$RUNNER_TEMP/tkv-release.p12"
+          echo "have_ks=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build signed release APK
+        if: steps.ks.outputs.have_ks == 'true'
+        env:
+          KSTORES_FILE: ${{ runner.temp }}/tkv-release.p12
+          KSTORES_PASSWORD: ${{ secrets.TKV_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.TKV_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.TKV_KEY_PASSWORD }}
+        run: |
+          gradle assembleRelease --no-daemon --stacktrace
+          ls -l app/build/outputs/apk/release/
+
+      # 强制校验：本版 APK 的签名证书必须与仓库里固定的指纹一致（signing/cert.sha256），
+      # 防止以后误改签名配置导致「每个版本签名不同、无法覆盖升级」。
+      - name: Verify release signing certificate is pinned
+        if: steps.ks.outputs.have_ks == 'true'
+        run: |
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          APK=app/build/outputs/apk/release/app-release.apk
+          "$BT/apksigner" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/sig.txt"
+          GOT=$("$BT/apksigner" verify --print-certs "$APK" | grep -m1 'certificate SHA-256 digest:' | awk '{print $NF}' | tr -d ':' | tr 'a-f' 'A-F')
+          WANT=$(tr -d ': \r\n' < signing/cert.sha256 | tr 'a-f' 'A-F')
+          echo "got  = $GOT"
+          echo "want = $WANT"
+          if [ "$GOT" != "$WANT" ]; then
+            echo "::error::release APK signing certificate drift: got $GOT, want $WANT"
+            exit 1
+          fi
+          echo "signature certificate pinned OK: $WANT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: termux-tkv-debug
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Create release on tag
+        if: startsWith(github.ref, 'refs/tags/v') && steps.ks.outputs.have_ks == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk termux-tkv-${{ github.ref_name }}.apk
+          sha256sum termux-tkv-${{ github.ref_name }}.apk | awk '{print $1}' > termux-tkv-${{ github.ref_name }}.apk.sha256
+          gh release create ${{ github.ref_name }} termux-tkv-${{ github.ref_name }}.apk termux-tkv-${{ github.ref_name }}.apk.sha256 \
+            --title "termux ${{ github.ref_name }} (pinned signing cert)" \
+            --notes "签名证书 SHA-256: $(cat signing/cert.sha256)（自 v1.3.1 起所有版本固定同一签名，可直接覆盖升级）" \
+            --generate-notes || true
